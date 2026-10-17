@@ -1,9 +1,27 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import Modal from "react-modal"
 import Sidebar from "../Sidebar/Sidebar"
 import "../../App.css"
 import { API_BASE_URL } from "../../../Config"
-import { FaEye, FaEdit, FaTrash, FaSearch, FaDownload } from "react-icons/fa"
+import {
+  FaEye,
+  FaEdit,
+  FaTrash,
+  FaSearch,
+  FaDownload,
+  FaUpload,
+  FaCheckCircle,
+  FaTimesCircle,
+  FaSpinner,
+  FaFileArchive,
+  FaExclamationTriangle,
+  FaTimes,
+  FaFolderOpen,
+  FaCloudUploadAlt,
+  FaCheck,
+  FaLayerGroup,
+  FaSyncAlt
+} from "react-icons/fa"
 import Logout from "../Logout"
 import jsPDF from "jspdf"
 import autoTable from "jspdf-autotable"
@@ -56,6 +74,21 @@ export default function List() {
     productname: "", serial_number: "", price: "", discount: "", per: "", product_type: "",
     description: "", box_count: 1, images: [], existingImages: [], imagesToDelete: [],
   })
+
+  // Bulk Upload & Enhanced Download states
+  const [bulkModalIsOpen, setBulkModalIsOpen] = useState(false)
+  const [bulkFiles, setBulkFiles] = useState([])
+  const [bulkUploadMode, setBulkUploadMode] = useState("replace")
+  const [isReadingFiles, setIsReadingFiles] = useState(false)
+  const [isBulkUploading, setIsBulkUploading] = useState(false)
+  const [bulkUploadProgress, setBulkUploadProgress] = useState({ current: 0, total: 0, percent: 0, currentName: "" })
+  const [bulkSummary, setBulkSummary] = useState(null)
+  const [downloadProgress, setDownloadProgress] = useState(null)
+  const [bulkActiveTab, setBulkActiveTab] = useState("matched")
+  const [downloadModalIsOpen, setDownloadModalIsOpen] = useState(false)
+  const [isMigratingCloudinary, setIsMigratingCloudinary] = useState(false)
+  const [cloudinaryMigrationResult, setCloudinaryMigrationResult] = useState(null)
+  const fileInputRef = useRef(null)
 
   const productsPerPage = 10
 
@@ -133,31 +166,390 @@ export default function List() {
 
   useEffect(() => { applyFilters(products, filterType, searchQuery) }, [filterType, searchQuery, products])
 
-  const handleDownloadAllImages = async () => {
-    if (products.length === 0) { setError("No products to download images from."); return }
-    const zip = new JSZip()
-    const folder = zip.folder("Product_Images")
-    const fetchPromises = products.map(async (product) => {
-      const images = product.images || []
-      const productName = (product.productname || "Unknown").replace(/[^a-zA-Z0-9]/g, "_")
-      for (let i = 0; i < images.length; i++) {
-        const url = images[i]
-        if (url.includes("/video/")) continue
+  // Normalization & matching helpers
+  const cleanAlpha = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "")
+  const cleanWords = (s) => String(s || "").toLowerCase().replace(/[/\\?%*:|"<>_()\-–—.[\]]/g, " ").replace(/\s+/g, " ").trim()
+
+  const matchFileToProduct = (filename, list) => {
+    if (!filename || !list || list.length === 0) return null
+
+    // 1. Strip file extension
+    const noExt = filename.replace(/\.[^/.]+$/, "")
+
+    // 2. Strip index/suffixes (_img1, _1, -1, (1), [1], etc.)
+    const stripped = noExt
+      .replace(/[-_]img\s*\d+$/i, "")
+      .replace(/[-_]\d+$/, "")
+      .replace(/\s*\(\d+\)$/, "")
+      .replace(/\s*\[\d+\]$/, "")
+      .trim()
+
+    const strippedA = cleanAlpha(stripped)
+    const noExtA = cleanAlpha(noExt)
+    const strippedW = cleanWords(stripped)
+
+    // Check 1: Strict alphanumeric match with productname
+    let match = list.find((p) => cleanAlpha(p.productname) === strippedA)
+    if (match) return match
+
+    // Check 2: Match unstripped name with productname
+    match = list.find((p) => cleanAlpha(p.productname) === noExtA)
+    if (match) return match
+
+    // Check 3: Serial number match
+    match = list.find((p) => cleanAlpha(p.serial_number) === strippedA || cleanAlpha(p.serial_number) === noExtA)
+    if (match) return match
+
+    // Check 4: Combined serial number + product name (e.g. "GC01 Ground Chakkar")
+    match = list.find((p) => {
+      const combA = cleanAlpha(`${p.serial_number}${p.productname}`)
+      const revCombA = cleanAlpha(`${p.productname}${p.serial_number}`)
+      return strippedA === combA || strippedA === revCombA
+    })
+    if (match) return match
+
+    // Check 5: Starts with serial number then product name
+    match = list.find((p) => {
+      const sA = cleanAlpha(p.serial_number)
+      const nA = cleanAlpha(p.productname)
+      if (sA && strippedA.startsWith(sA)) {
+        return strippedA.slice(sA.length) === nA
+      }
+      return false
+    })
+    if (match) return match
+
+    // Check 6: Exact word sequence match
+    match = list.find((p) => {
+      const pW = cleanWords(p.productname)
+      return pW.length > 2 && strippedW === pW
+    })
+    if (match) return match
+
+    return null
+  }
+
+  const processIncomingFiles = async (fileList) => {
+    setIsReadingFiles(true)
+    setError("")
+    const items = []
+
+    for (const rawFile of fileList) {
+      if (rawFile.name.endsWith(".zip")) {
         try {
-          const res = await fetch(url)
-          const blob = await res.blob()
-          const ext = url.split('.').pop().split(/[\?\#]/)[0] || 'jpg'
-          folder.file(`${productName}_img${i + 1}.${ext}`, blob)
-        } catch (err) { console.warn(`Failed to download: ${url}`) }
+          const zip = new JSZip()
+          const unzipped = await zip.loadAsync(rawFile)
+          const fileNames = Object.keys(unzipped.files)
+
+          for (const fn of fileNames) {
+            const entry = unzipped.files[fn]
+            if (entry.dir || fn.includes("__MACOSX") || fn.startsWith(".") || fn.includes("/.")) continue
+            const extMatch = fn.match(/\.(jpe?g|png|gif|webp|bmp)$/i)
+            if (!extMatch) continue
+
+            const blob = await entry.async("blob")
+            const baseName = fn.split("/").pop()
+            const mimeType = extMatch[1].toLowerCase() === "png" ? "image/png" : "image/jpeg"
+            const f = new File([blob], baseName, { type: mimeType })
+            const previewUrl = URL.createObjectURL(blob)
+            const matched = matchFileToProduct(baseName, products)
+
+            items.push({
+              id: `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+              file: f,
+              fileName: baseName,
+              previewUrl,
+              matchedKey: matched ? `${matched.product_type}-${matched.id}` : "",
+              status: "ready",
+            })
+          }
+        } catch (err) {
+          setError(`Failed to read ZIP file: ${err.message}`)
+        }
+      } else {
+        const extMatch = rawFile.name.match(/\.(jpe?g|png|gif|webp|bmp)$/i)
+        if (extMatch) {
+          const previewUrl = URL.createObjectURL(rawFile)
+          const matched = matchFileToProduct(rawFile.name, products)
+          items.push({
+            id: `${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+            file: rawFile,
+            fileName: rawFile.name,
+            previewUrl,
+            matchedKey: matched ? `${matched.product_type}-${matched.id}` : "",
+            status: "ready",
+          })
+        }
+      }
+    }
+
+    setBulkFiles((prev) => [...prev, ...items])
+    setIsReadingFiles(false)
+  }
+
+  const handleBulkFileChange = (e) => {
+    if (e.target.files && e.target.files.length > 0) {
+      processIncomingFiles(Array.from(e.target.files))
+      e.target.value = ""
+    }
+  }
+
+  const handleDropFiles = (e) => {
+    e.preventDefault()
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      processIncomingFiles(Array.from(e.dataTransfer.files))
+    }
+  }
+
+  const handleAssignProduct = (itemId, newKey) => {
+    setBulkFiles((prev) =>
+      prev.map((it) => (it.id === itemId ? { ...it, matchedKey: newKey } : it))
+    )
+  }
+
+  const handleRemoveBulkFile = (itemId) => {
+    setBulkFiles((prev) => prev.filter((it) => it.id !== itemId))
+  }
+
+  const handleClearBulkFiles = () => {
+    setBulkFiles([])
+    setBulkSummary(null)
+  }
+
+  const handleDownloadImages = async (filteredOnly = false) => {
+    setDownloadModalIsOpen(false)
+    const targetProducts = filteredOnly ? filteredProducts : products
+    const productsWithImages = targetProducts.filter((p) => p.images && p.images.length > 0)
+
+    if (productsWithImages.length === 0) {
+      setError("No products with images found to download.")
+      return
+    }
+
+    setError("")
+    setDownloadProgress({ current: 0, total: 0, percent: 0, text: "Preparing images for download..." })
+
+    try {
+      const zip = new JSZip()
+      const folder = zip.folder("Product_Images")
+
+      let totalImgCount = 0
+      productsWithImages.forEach((p) => {
+        const valid = (p.images || []).filter((url) => url && !url.includes("/video/"))
+        totalImgCount += valid.length
+      })
+
+      if (totalImgCount === 0) {
+        setError("No downloadable image files found.")
+        setDownloadProgress(null)
+        return
+      }
+
+      let downloadedSoFar = 0
+      const indexList = []
+
+      const fetchBlob = async (url) => {
+        try {
+          const res = await fetch(url, { mode: "cors" })
+          if (res.ok) return await res.blob()
+        } catch { /* fallback to canvas below */ }
+
+        return new Promise((resolve) => {
+          const img = new Image()
+          img.crossOrigin = "anonymous"
+          img.onload = () => {
+            try {
+              const canvas = document.createElement("canvas")
+              canvas.width = img.naturalWidth
+              canvas.height = img.naturalHeight
+              const ctx = canvas.getContext("2d")
+              ctx.drawImage(img, 0, 0)
+              canvas.toBlob((b) => resolve(b), "image/jpeg", 0.9)
+            } catch { resolve(null) }
+          }
+          img.onerror = () => resolve(null)
+          img.src = url
+        })
+      }
+
+      const batchSize = 3
+      for (let i = 0; i < productsWithImages.length; i += batchSize) {
+        const batch = productsWithImages.slice(i, i + batchSize)
+        await Promise.all(
+          batch.map(async (prod) => {
+            const validImgs = (prod.images || []).filter((url) => url && !url.includes("/video/"))
+            const safeName = (prod.productname || "Product").trim().replace(/[/\\?%*:|"<>]/g, "_")
+
+            for (let idx = 0; idx < validImgs.length; idx++) {
+              const imgUrl = validImgs[idx]
+              const blob = await fetchBlob(imgUrl)
+              downloadedSoFar++
+              setDownloadProgress({
+                current: downloadedSoFar,
+                total: totalImgCount,
+                percent: Math.round((downloadedSoFar / totalImgCount) * 100),
+                text: `Downloading ${downloadedSoFar}/${totalImgCount}: ${safeName}...`,
+              })
+
+              if (blob) {
+                const ext = imgUrl.split(".").pop().split(/[?#]/)[0] || "jpg"
+                const cleanExt = ["jpg", "jpeg", "png", "webp", "gif"].includes(ext.toLowerCase()) ? ext : "jpg"
+                const fileName = validImgs.length === 1 ? `${safeName}.${cleanExt}` : `${safeName}_${idx + 1}.${cleanExt}`
+                folder.file(fileName, blob)
+                indexList.push({
+                  serial: prod.serial_number,
+                  name: prod.productname,
+                  type: prod.product_type,
+                  file: fileName,
+                })
+              }
+            }
+          })
+        )
+      }
+
+      if (indexList.length > 0) {
+        const csv = "Serial Number,Product Name,Category,Image File\n" +
+          indexList.map((item) => `"${item.serial}","${item.name.replace(/"/g, '""')}","${item.type}","${item.file}"`).join("\n")
+        folder.file("product_images_index.csv", csv)
+      }
+
+      setDownloadProgress({ current: totalImgCount, total: totalImgCount, percent: 100, text: "Creating ZIP file..." })
+      const zipContent = await zip.generateAsync({ type: "blob" })
+      const dateStr = new Date().toISOString().slice(0, 10)
+      saveAs(zipContent, `MNC_Product_Images_${dateStr}.zip`)
+    } catch (err) {
+      console.error("ZIP download failed:", err)
+      setError(`Failed to download images ZIP: ${err.message}`)
+    } finally {
+      setDownloadProgress(null)
+    }
+  }
+
+  const handleBulkUploadSubmit = async () => {
+    const groupMap = new Map()
+    bulkFiles.forEach((item) => {
+      if (!item.matchedKey) return
+      if (!groupMap.has(item.matchedKey)) {
+        const prod = products.find((p) => `${p.product_type}-${p.id}` === item.matchedKey)
+        if (prod) groupMap.set(item.matchedKey, { product: prod, items: [] })
+      }
+      if (groupMap.has(item.matchedKey)) {
+        groupMap.get(item.matchedKey).items.push(item)
       }
     })
-    try {
-      setError("")
-      await Promise.all(fetchPromises)
-      const content = await zip.generateAsync({ type: "blob" })
-      saveAs(content, "all_product_images.zip")
-    } catch (err) { setError("Failed to create ZIP file.") }
+
+    const groups = Array.from(groupMap.values())
+    if (groups.length === 0) {
+      setError("No files have been matched to products. Please match at least one file.")
+      return
+    }
+
+    setIsBulkUploading(true)
+    setError("")
+    let successCount = 0
+    let errorCount = 0
+    const errors = []
+
+    setBulkUploadProgress({
+      current: 0,
+      total: groups.length,
+      percent: 0,
+      currentName: groups[0].product.productname,
+    })
+
+    for (let i = 0; i < groups.length; i++) {
+      const { product, items } = groups[i]
+      const tableName = product.product_type.toLowerCase().replace(/\s+/g, "_")
+
+      setBulkUploadProgress({
+        current: i + 1,
+        total: groups.length,
+        percent: Math.round((i / groups.length) * 100),
+        currentName: product.productname,
+      })
+
+      setBulkFiles((prev) =>
+        prev.map((it) => (items.some((gIt) => gIt.id === it.id) ? { ...it, status: "uploading" } : it))
+      )
+
+      try {
+        const formData = new FormData()
+        formData.append("mode", bulkUploadMode)
+        items.forEach((it) => formData.append("images", it.file))
+
+        let response = await fetch(`${API_BASE_URL}/api/products/${tableName}/${product.id}/images`, {
+          method: "PATCH",
+          body: formData,
+        })
+
+        if (response.status === 404) {
+          const putData = new FormData()
+          putData.append("productname", product.productname)
+          putData.append("serial_number", product.serial_number)
+          putData.append("price", product.price)
+          putData.append("per", product.per)
+          putData.append("discount", product.discount)
+          putData.append("description", product.description || "")
+          putData.append("product_type", product.product_type)
+          putData.append("box_count", product.box_count || 1)
+          if (bulkUploadMode === "append" && product.images?.length > 0) {
+            putData.append("existingImages", JSON.stringify(product.images))
+          }
+          items.forEach((it) => putData.append("images", it.file))
+
+          response = await fetch(`${API_BASE_URL}/api/products/${tableName}/${product.id}`, {
+            method: "PUT",
+            body: putData,
+          })
+        }
+
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.message || "Failed to update images")
+
+        successCount++
+        setBulkFiles((prev) =>
+          prev.map((it) => (items.some((gIt) => gIt.id === it.id) ? { ...it, status: "success" } : it))
+        )
+      } catch (err) {
+        errorCount++
+        errors.push({ productName: product.productname, error: err.message })
+        setBulkFiles((prev) =>
+          prev.map((it) => (items.some((gIt) => gIt.id === it.id) ? { ...it, status: "error", error: err.message } : it))
+        )
+      }
+    }
+
+    setBulkUploadProgress({
+      current: groups.length,
+      total: groups.length,
+      percent: 100,
+      currentName: "Completed!",
+    })
+    setIsBulkUploading(false)
+    setBulkSummary({ successCount, errorCount, errors })
+    fetchProducts()
   }
+
+  const handleMigrateCloudinary = async () => {
+    setIsMigratingCloudinary(true)
+    setCloudinaryMigrationResult(null)
+    setError("")
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/products/migrate-cloudinary-images`, {
+        method: "POST",
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || "Cloudinary migration failed")
+      setCloudinaryMigrationResult(data)
+      fetchProducts()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setIsMigratingCloudinary(false)
+    }
+  }
+
 
   const handleImageChange = (event) => {
     const files = Array.from(event.target.files)
@@ -583,8 +975,36 @@ export default function List() {
                 <button onClick={downloadPDF} className="h-10 px-4 rounded-xl font-bold text-sm text-white bg-gradient-to-br from-slate-600 to-slate-500 shadow-lg shadow-slate-200 hover:from-slate-700 hover:to-slate-600 transition-all duration-200 flex items-center gap-1.5">
                   <FaDownload className="text-xs" /> Pricelist
                 </button>
-                <button onClick={handleDownloadAllImages} className="h-10 px-4 rounded-xl font-bold text-sm text-white bg-gradient-to-br from-emerald-500 to-emerald-400 shadow-lg shadow-emerald-200 hover:from-emerald-600 hover:to-emerald-500 transition-all duration-200 flex items-center gap-1.5">
-                  <FaDownload className="text-xs" /> Images
+                <button
+                  onClick={() => {
+                    if (filterType !== "all" || searchQuery) {
+                      setDownloadModalIsOpen(true)
+                    } else {
+                      handleDownloadImages(false)
+                    }
+                  }}
+                  disabled={!!downloadProgress}
+                  className="h-10 px-4 rounded-xl font-bold text-sm text-white bg-gradient-to-br from-emerald-500 to-emerald-400 shadow-lg shadow-emerald-200 hover:from-emerald-600 hover:to-emerald-500 transition-all duration-200 flex items-center gap-1.5 disabled:opacity-75 disabled:cursor-wait"
+                >
+                  {downloadProgress ? (
+                    <>
+                      <FaSpinner className="animate-spin text-xs" />
+                      <span>{downloadProgress.percent}%</span>
+                    </>
+                  ) : (
+                    <>
+                      <FaDownload className="text-xs" /> Images
+                    </>
+                  )}
+                </button>
+                <button
+                  onClick={() => {
+                    setBulkModalIsOpen(true)
+                    setBulkSummary(null)
+                  }}
+                  className="h-10 px-4 rounded-xl font-bold text-sm text-white bg-gradient-to-br from-blue-600 to-indigo-600 shadow-lg shadow-indigo-200 hover:from-blue-700 hover:to-indigo-700 transition-all duration-200 flex items-center gap-1.5"
+                >
+                  <FaUpload className="text-xs" /> Bulk Images
                 </button>
               </div>
             </div>
@@ -734,6 +1154,532 @@ export default function List() {
           </div>
         </div>
       </Modal>
+
+      {/* Download Options Modal (Shown if filters or search are active) */}
+      <Modal
+        isOpen={downloadModalIsOpen}
+        onRequestClose={() => setDownloadModalIsOpen(false)}
+        className="fixed inset-0 flex items-center justify-center p-4 z-50"
+        overlayClassName="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center"
+      >
+        <div className="bg-white rounded-2xl p-6 sm:p-8 max-w-md w-full shadow-2xl">
+          <div className="text-3xl text-emerald-500 mb-3 text-center">📥</div>
+          <h2 className="text-xl font-extrabold text-slate-800 text-center mb-2">Download Product Images</h2>
+          <p className="text-slate-500 text-sm text-center mb-6">
+            You currently have filters or search active. Choose which images you want to download as a ZIP file.
+          </p>
+
+          <div className="space-y-3 mb-6">
+            <button
+              onClick={() => handleDownloadImages(true)}
+              className="w-full p-4 rounded-xl border-2 border-emerald-500 bg-emerald-50/50 hover:bg-emerald-50 transition-colors text-left flex items-center justify-between group"
+            >
+              <div>
+                <div className="font-bold text-sm text-emerald-900">Current Filtered Products Only</div>
+                <div className="text-xs text-emerald-700 mt-0.5">
+                  {filteredProducts.filter((p) => p.images?.length > 0).length} products with images
+                </div>
+              </div>
+              <span className="text-emerald-600 font-extrabold group-hover:translate-x-1 transition-transform">→</span>
+            </button>
+
+            <button
+              onClick={() => handleDownloadImages(false)}
+              className="w-full p-4 rounded-xl border border-slate-200 hover:border-indigo-400 hover:bg-slate-50 transition-colors text-left flex items-center justify-between group"
+            >
+              <div>
+                <div className="font-bold text-sm text-slate-800">All Inventory Products</div>
+                <div className="text-xs text-slate-500 mt-0.5">
+                  {products.filter((p) => p.images?.length > 0).length} products with images
+                </div>
+              </div>
+              <span className="text-slate-400 group-hover:translate-x-1 transition-transform">→</span>
+            </button>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              onClick={() => setDownloadModalIsOpen(false)}
+              className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-500 font-semibold text-sm hover:bg-slate-50 transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Bulk Upload Modal */}
+      <Modal
+        isOpen={bulkModalIsOpen}
+        onRequestClose={() => {
+          if (!isBulkUploading) {
+            setBulkModalIsOpen(false)
+            setBulkSummary(null)
+          }
+        }}
+        className="fixed inset-0 flex items-center justify-center p-3 sm:p-6 z-50"
+        overlayClassName="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center overflow-y-auto"
+      >
+        <div className="bg-white rounded-2xl p-6 sm:p-8 max-w-4xl w-full shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+          {/* Modal Header */}
+          <div className="flex items-start justify-between pb-4 border-b border-slate-100 flex-shrink-0">
+            <div>
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-indigo-500 to-blue-500 flex items-center justify-center text-white shadow-md shadow-indigo-100">
+                  <FaCloudUploadAlt className="text-lg" />
+                </div>
+                <div>
+                  <h2 className="text-xl font-extrabold text-slate-800 tracking-tight">Bulk Upload Images</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Upload multiple images or a ZIP. Files automatically match products by name or code.
+                  </p>
+                </div>
+              </div>
+            </div>
+            <button
+              disabled={isBulkUploading}
+              onClick={() => {
+                setBulkModalIsOpen(false)
+                setBulkSummary(null)
+              }}
+              className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-100 transition-colors disabled:opacity-30"
+            >
+              <FaTimes className="text-base" />
+            </button>
+          </div>
+
+          {/* Modal Body */}
+          <div className="flex-1 overflow-y-auto py-4 space-y-4 pr-1">
+            {/* Upload Mode Selector */}
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <FaLayerGroup className="text-indigo-500 text-sm" />
+                <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">Upload Mode:</span>
+              </div>
+              <div className="flex gap-2">
+                <label
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition-all ${
+                    bulkUploadMode === "replace"
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                      : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkMode"
+                    value="replace"
+                    checked={bulkUploadMode === "replace"}
+                    onChange={(e) => setBulkUploadMode(e.target.value)}
+                    className="sr-only"
+                  />
+                  <span>Replace Existing Images</span>
+                </label>
+
+                <label
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition-all ${
+                    bulkUploadMode === "append"
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                      : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="bulkMode"
+                    value="append"
+                    checked={bulkUploadMode === "append"}
+                    onChange={(e) => setBulkUploadMode(e.target.value)}
+                    className="sr-only"
+                  />
+                  <span>Append to Existing</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Direct Cloudinary Credentials Sync / Migration */}
+            <div className="bg-gradient-to-r from-indigo-50 to-blue-50 p-4 rounded-xl border border-indigo-100 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-sm shadow-sm flex-shrink-0">
+                  <FaSyncAlt className={isMigratingCloudinary ? "animate-spin" : ""} />
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-slate-800">Sync All Database Images to New Cloudinary</div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    Re-uploads any existing images from previous credentials directly into your current Cloudinary account.
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isMigratingCloudinary || isBulkUploading}
+                onClick={handleMigrateCloudinary}
+                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+              >
+                {isMigratingCloudinary ? (
+                  <>
+                    <FaSpinner className="animate-spin text-xs" />
+                    <span>Migrating...</span>
+                  </>
+                ) : (
+                  <>
+                    <FaSyncAlt className="text-xs" />
+                    <span>Migrate Database Images</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Cloudinary Migration Result Alert */}
+            {cloudinaryMigrationResult && (
+              <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-medium">
+                <div className="font-bold flex items-center gap-1.5 mb-1 text-sm">
+                  <FaCheckCircle className="text-emerald-500" />
+                  <span>Cloudinary Migration Result</span>
+                </div>
+                <div>
+                  Migrated to new Cloudinary: <strong>{cloudinaryMigrationResult.migratedCount}</strong> images.
+                  Already up-to-date: <strong>{cloudinaryMigrationResult.skippedCount}</strong>.
+                  {cloudinaryMigrationResult.failedCount > 0 && (
+                    <span className="text-red-700"> Failed: <strong>{cloudinaryMigrationResult.failedCount}</strong>.</span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Dropzone */}
+            <div
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleDropFiles}
+              onClick={() => fileInputRef.current?.click()}
+              className="border-2 border-dashed border-indigo-200 hover:border-indigo-400 bg-indigo-50/30 hover:bg-indigo-50/60 rounded-2xl p-6 text-center cursor-pointer transition-all flex flex-col items-center justify-center group"
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/jpeg,image/jpg,image/png,image/gif,image/webp,.zip"
+                onChange={handleBulkFileChange}
+                className="hidden"
+              />
+              <div className="w-12 h-12 rounded-2xl bg-white shadow-sm flex items-center justify-center text-indigo-500 group-hover:scale-110 transition-transform mb-2.5">
+                <FaFolderOpen className="text-2xl" />
+              </div>
+              <p className="text-sm font-bold text-slate-700">
+                Click to browse or drag & drop files here
+              </p>
+              <p className="text-xs text-slate-400 mt-1 max-w-md">
+                Select multiple JPG, PNG, WEBP images or drop an <strong>all_product_images.zip</strong> archive.
+              </p>
+              <div className="mt-3 text-[11px] text-indigo-600 font-semibold bg-indigo-50 px-3 py-1 rounded-full border border-indigo-100">
+                💡 Matches automatically by product name (e.g. <span className="font-mono">Ground Chakkar.jpg</span>, <span className="font-mono">Flower Pots_1.png</span>)
+              </div>
+            </div>
+
+            {/* Reading indicator */}
+            {isReadingFiles && (
+              <div className="flex items-center justify-center gap-2 p-3 text-indigo-600 bg-indigo-50 rounded-xl text-xs font-bold animate-pulse">
+                <FaSpinner className="animate-spin text-sm" />
+                Reading and analyzing image files...
+              </div>
+            )}
+
+            {/* Upload Progress Bar */}
+            {isBulkUploading && (
+              <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 space-y-2">
+                <div className="flex justify-between items-center text-xs font-bold">
+                  <span className="text-indigo-600 flex items-center gap-1.5">
+                    <FaSpinner className="animate-spin" /> Uploading product {bulkUploadProgress.current} of {bulkUploadProgress.total}:{" "}
+                    <span className="text-slate-800">{bulkUploadProgress.currentName}</span>
+                  </span>
+                  <span className="text-slate-500 font-mono">{bulkUploadProgress.percent}%</span>
+                </div>
+                <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
+                  <div
+                    className="bg-gradient-to-r from-indigo-500 to-blue-500 h-full transition-all duration-300 rounded-full"
+                    style={{ width: `${bulkUploadProgress.percent}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Summary Banner after completion */}
+            {bulkSummary && (
+              <div
+                className={`p-4 rounded-xl border text-xs font-medium ${
+                  bulkSummary.errorCount === 0
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-amber-50 border-amber-200 text-amber-800"
+                }`}
+              >
+                <div className="flex items-center gap-2 font-bold text-sm mb-1">
+                  {bulkSummary.errorCount === 0 ? (
+                    <>
+                      <FaCheckCircle className="text-emerald-500 text-base" />
+                      <span>Bulk upload completed successfully!</span>
+                    </>
+                  ) : (
+                    <>
+                      <FaExclamationTriangle className="text-amber-500 text-base" />
+                      <span>Bulk upload completed with some errors</span>
+                    </>
+                  )}
+                </div>
+                <p>
+                  Updated images for <strong>{bulkSummary.successCount}</strong> product(s).
+                  {bulkSummary.errorCount > 0 && (
+                    <span> <strong>{bulkSummary.errorCount}</strong> product(s) failed.</span>
+                  )}
+                </p>
+                {bulkSummary.errors.length > 0 && (
+                  <ul className="mt-2 list-disc list-inside space-y-0.5 text-red-600">
+                    {bulkSummary.errors.map((err, i) => (
+                      <li key={i}>{err.productName}: {err.error}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {/* File List Section */}
+            {bulkFiles.length > 0 && (
+              <div className="space-y-3">
+                {/* Stats & Tabs Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBulkActiveTab("matched")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                        bulkActiveTab === "matched"
+                          ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      🟢 Matched ({bulkFiles.filter((it) => !!it.matchedKey).length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkActiveTab("unmatched")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                        bulkActiveTab === "unmatched"
+                          ? "bg-amber-100 text-amber-800 border border-amber-300"
+                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                      }`}
+                    >
+                      🟡 Unmatched ({bulkFiles.filter((it) => !it.matchedKey).length})
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isBulkUploading}
+                    onClick={handleClearBulkFiles}
+                    className="text-xs text-red-500 hover:text-red-700 font-bold hover:underline disabled:opacity-30"
+                  >
+                    Clear All Files
+                  </button>
+                </div>
+
+                {/* Items Container */}
+                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto divide-y divide-slate-100">
+                  {bulkActiveTab === "matched" ? (
+                    bulkFiles.filter((it) => !!it.matchedKey).length === 0 ? (
+                      <div className="p-8 text-center text-slate-400 text-xs">
+                        No files matched yet.
+                      </div>
+                    ) : (
+                      bulkFiles
+                        .filter((it) => !!it.matchedKey)
+                        .map((item) => {
+                          const matchedProduct = products.find(
+                            (p) => `${p.product_type}-${p.id}` === item.matchedKey
+                          )
+                          return (
+                            <div
+                              key={item.id}
+                              className="p-2.5 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <img
+                                  src={item.previewUrl}
+                                  alt={item.fileName}
+                                  className="w-11 h-11 object-cover rounded-lg border border-slate-200 flex-shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-slate-700 truncate" title={item.fileName}>
+                                    {item.fileName}
+                                  </div>
+                                  <div className="text-[11px] text-emerald-600 font-semibold flex items-center gap-1 mt-0.5 truncate">
+                                    <FaCheck className="text-[9px]" /> Matched to:{" "}
+                                    <span className="font-bold text-slate-800">
+                                      {matchedProduct
+                                        ? `${matchedProduct.serial_number} - ${matchedProduct.productname}`
+                                        : item.matchedKey}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 flex-shrink-0">
+                                <select
+                                  disabled={isBulkUploading}
+                                  value={item.matchedKey}
+                                  onChange={(e) => handleAssignProduct(item.id, e.target.value)}
+                                  className="text-xs px-2 py-1 rounded-lg border border-slate-200 bg-white font-medium text-slate-700 outline-none max-w-44 truncate"
+                                >
+                                  {products.map((p) => (
+                                    <option key={`${p.product_type}-${p.id}`} value={`${p.product_type}-${p.id}`}>
+                                      {p.serial_number} - {p.productname}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                {item.status === "uploading" && (
+                                  <FaSpinner className="animate-spin text-indigo-500 text-xs" />
+                                )}
+                                {item.status === "success" && (
+                                  <FaCheckCircle className="text-emerald-500 text-sm" />
+                                )}
+                                {item.status === "error" && (
+                                  <span title={item.error}>
+                                    <FaTimesCircle className="text-red-500 text-sm" />
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  disabled={isBulkUploading}
+                                  onClick={() => handleRemoveBulkFile(item.id)}
+                                  className="text-slate-400 hover:text-red-500 p-1 text-xs transition-colors disabled:opacity-30"
+                                >
+                                  <FaTimes />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })
+                    )
+                  ) : (
+                    bulkFiles.filter((it) => !it.matchedKey).length === 0 ? (
+                      <div className="p-8 text-center text-slate-400 text-xs">
+                        All files have been matched to products! 🎉
+                      </div>
+                    ) : (
+                      bulkFiles
+                        .filter((it) => !it.matchedKey)
+                        .map((item) => (
+                          <div
+                            key={item.id}
+                            className="p-2.5 flex items-center justify-between gap-3 bg-amber-50/40 hover:bg-amber-50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <img
+                                src={item.previewUrl}
+                                alt={item.fileName}
+                                className="w-11 h-11 object-cover rounded-lg border border-slate-200 flex-shrink-0"
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-slate-700 truncate" title={item.fileName}>
+                                  {item.fileName}
+                                </div>
+                                <div className="text-[11px] text-amber-700 font-medium mt-0.5">
+                                  ⚠️ Could not automatically match. Pick product:
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-shrink-0">
+                              <select
+                                disabled={isBulkUploading}
+                                value={item.matchedKey}
+                                onChange={(e) => handleAssignProduct(item.id, e.target.value)}
+                                className="text-xs px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white font-bold text-slate-800 outline-none max-w-52 truncate shadow-sm"
+                              >
+                                <option value="">Select product to assign...</option>
+                                {products.map((p) => (
+                                  <option key={`${p.product_type}-${p.id}`} value={`${p.product_type}-${p.id}`}>
+                                    {p.serial_number} - {p.productname}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <button
+                                type="button"
+                                disabled={isBulkUploading}
+                                onClick={() => handleRemoveBulkFile(item.id)}
+                                className="text-slate-400 hover:text-red-500 p-1 text-xs transition-colors disabled:opacity-30"
+                              >
+                                <FaTimes />
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Modal Footer */}
+          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
+            <div className="text-xs text-slate-500">
+              {bulkFiles.length > 0 ? (
+                <span>
+                  Ready to upload:{" "}
+                  <strong className="text-slate-800">
+                    {new Set(bulkFiles.filter((it) => !!it.matchedKey).map((it) => it.matchedKey)).size}
+                  </strong>{" "}
+                  product(s) (
+                  <strong>{bulkFiles.filter((it) => !!it.matchedKey).length}</strong> images)
+                </span>
+              ) : (
+                <span>No files selected</span>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={isBulkUploading}
+                onClick={() => {
+                  setBulkModalIsOpen(false)
+                  setBulkSummary(null)
+                }}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-600 font-semibold text-xs hover:bg-slate-50 transition-colors disabled:opacity-30"
+              >
+                Close
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  isBulkUploading ||
+                  bulkFiles.filter((it) => !!it.matchedKey).length === 0
+                }
+                onClick={handleBulkUploadSubmit}
+                className="px-6 py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-br from-indigo-600 to-blue-600 shadow-lg shadow-indigo-200 hover:from-indigo-700 hover:to-blue-700 transition-all duration-200 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isBulkUploading ? (
+                  <>
+                    <FaSpinner className="animate-spin text-xs" />
+                    <span>Uploading...</span>
+                  </>
+                ) : (
+                  <>
+                    <FaCloudUploadAlt className="text-sm" />
+                    <span>
+                      Upload Images for{" "}
+                      {new Set(bulkFiles.filter((it) => !!it.matchedKey).map((it) => it.matchedKey)).size}{" "}
+                      Products
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
     </div>
+
   )
 }
