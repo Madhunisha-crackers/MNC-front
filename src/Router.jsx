@@ -14,7 +14,9 @@ import Banner from './Admin/Banner/Banner';
 import Safety from './Home/Safety';
 import About from './Home/About';
 import Contact from './Home/Contact';
-import Pricelist from './Home/Pricelist';
+// --- TEMPORARY: BOOKING CLOSED (To re-enable products: delete this line, uncomment the Pricelist line below, and delete BookingClosed.jsx) ---
+import Pricelist from './Home/BookingClosed';
+// import Pricelist from './Home/Pricelist';
 import Promocode from './Admin/Promo/Promocode'
 import SalesAnalysis from './Admin/SalesAnalysis';
 import Reviews from './Admin/Reviews/Reviews';

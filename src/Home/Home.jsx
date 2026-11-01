@@ -11,6 +11,8 @@ import GoogleReviewsMarquee from "../Component/GoogleReviewsMarquee"
 import about from "../cont.jpg"
 import need from "../default.jpg"
 import Launch from './Launch';
+// --- TEMPORARY: BOOKING CLOSED MODAL (Delete when bookings reopen) ---
+import { BookingClosedModal } from "./BookingClosed";
 
 const categories = [
   { name: "Sparklers", icon: Sparkles, description: "Beautiful sparkling lights for celebrations" },
@@ -723,6 +725,8 @@ export default function Home() {
     >
       {!launched && <Launch onComplete={() => setLaunched(true)} />}
       <Navbar />
+      {/* 5-second Booking Closed popup modal */}
+      <BookingClosedModal isReady={launched} />
 
       <motion.div
         initial={{ opacity: 0, y: 20 }}
