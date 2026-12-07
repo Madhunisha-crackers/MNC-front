@@ -196,11 +196,10 @@ const ArcheryGameModal = ({ isOpen, onClose, freeProducts, onClaimGift }) => {
                     <button
                       onClick={shoot}
                       disabled={isFiring}
-                      className={`w-full font-extrabold py-3.5 rounded-2xl text-lg shadow-xl shadow-orange-500/30 transition-all active:scale-95 text-white ${
-                        isFiring
-                          ? "bg-gradient-to-r from-gray-400 to-gray-500 cursor-not-allowed"
-                          : "bg-gradient-to-r from-red-500 via-orange-500 to-amber-500 hover:from-red-600 hover:to-amber-600"
-                      }`}
+                      className={`w-full font-extrabold py-3.5 rounded-2xl text-lg shadow-xl shadow-orange-500/30 transition-all active:scale-95 text-white ${isFiring
+                        ? "bg-gradient-to-r from-gray-400 to-gray-500 cursor-not-allowed"
+                        : "bg-gradient-to-r from-red-500 via-orange-500 to-amber-500 hover:from-red-600 hover:to-amber-600"
+                        }`}
                     >
                       {isFiring ? "🔫 Firing…" : "🔫 PULL TRIGGER"}
                     </button>
@@ -395,7 +394,7 @@ const Pricelist = () => {
       "One sound crackers", "Ground Chakkar", "Flower Pots", "Twinkling Star",
       "Rockets", "Bombs", "Repeating Shots", "Comets Sky Shots",
       "Fancy pencil varieties", "Fountain and Fancy Novelties", "Matches",
-      "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special "
+      "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special ", "wala", "Dlx"
     ];
 
     const fetchImageAsBase64 = (url) => {
@@ -1115,7 +1114,7 @@ const Pricelist = () => {
     const ordered = [
       "One sound crackers", "Ground Chakkar", "Flower Pots", "Twinkling Star", "Rockets", "Bombs",
       "Repeating Shots", "Comets Sky Shots", "Fancy pencil varieties", "Fountain and Fancy Novelties",
-      "Matches", "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special "
+      "Matches", "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special ", "Wala", "Dlx"
     ];
     const available = [...new Set(products.filter(p => p.product_type !== "gift_box_dealers").map(p => p.product_type || "Others"))];
     const filtered = ordered.filter(t => available.includes(t.replace(/ /g, "_").toLowerCase()));
@@ -1126,7 +1125,7 @@ const Pricelist = () => {
     const ordered = [
       "One sound crackers", "Ground Chakkar", "Flower Pots", "Twinkling Star", "Rockets", "Bombs",
       "Repeating Shots", "Comets Sky Shots", "Fancy pencil varieties", "Fountain and Fancy Novelties",
-      "Matches", "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special "
+      "Matches", "Guns and Caps", "Sparklers", "Premium Sparklers", "Gift Boxes", "Kids Special ", "Dlx"
     ];
     const result = products
       .filter(p => p.product_type !== "gift_box_dealers" &&

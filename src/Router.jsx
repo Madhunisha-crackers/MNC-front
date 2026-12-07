@@ -15,8 +15,8 @@ import Safety from './Home/Safety';
 import About from './Home/About';
 import Contact from './Home/Contact';
 // --- TEMPORARY: BOOKING CLOSED (To re-enable products: delete this line, uncomment the Pricelist line below, and delete BookingClosed.jsx) ---
-import Pricelist from './Home/BookingClosed';
-// import Pricelist from './Home/Pricelist';
+// import Pricelist from './Home/BookingClosed';
+import Pricelist from './Home/Pricelist';
 import Promocode from './Admin/Promo/Promocode'
 import SalesAnalysis from './Admin/SalesAnalysis';
 import Reviews from './Admin/Reviews/Reviews';
@@ -33,7 +33,7 @@ const AllRoutes = () => {
       <Route path="/contact-us" element={<Contact />} />
       <Route path="/price-list" element={<Pricelist />} />
       <Route path="/status" element={<Status />} />
-      
+
       <Route element={<ProtectedRoute />}>
         <Route path="/inventory" element={<Inventory />} />
         <Route path="/listing" element={<List />} />
